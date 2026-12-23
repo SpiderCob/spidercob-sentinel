@@ -43,7 +43,7 @@ def is_manifest(filename: str) -> bool:
     return detect_ecosystem(filename) is not None
 
 
-def scan_manifest(file_path: str) -> List[Finding]:
+def scan_manifest(file_path: str, *, errors: Optional[List[str]] = None) -> List[Finding]:
     """Scan a dependency manifest for known CVEs via OSV.dev. Returns a list
     of DEPENDENCY Findings — empty if the file isn't a recognized manifest
     type, or if OSV.dev is unreachable (best-effort, matches the posture of
@@ -54,8 +54,16 @@ def scan_manifest(file_path: str) -> List[Finding]:
 
     try:
         result = osv_scan.scan(file_path)
-    except Exception:
+    except Exception as exc:
+        if errors is not None:
+            errors.append(f"OSV dependency scan failed for {file_path}: {exc}")
         return []
+
+    if errors is not None:
+        warnings = getattr(result, "warnings", ())
+        errors.extend(f"OSV dependency scan for {file_path}: {warning}" for warning in warnings)
+        if not warnings and result.packages_scanned == 0:
+            errors.append(f"OSV dependency scan for {file_path}: no dependencies could be checked")
 
     findings: List[Finding] = []
     for pkg in result.findings:

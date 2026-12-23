@@ -115,7 +115,9 @@ def _finding_type_from_cwe(metadata: dict) -> str:
     return "Static Analysis Finding"
 
 
-async def _run_semgrep(file_path: str, content: str) -> List[Dict[str, Any]]:
+async def _run_semgrep(
+    file_path: str, content: str, *, errors: Optional[List[str]] = None,
+) -> List[Dict[str, Any]]:
     """Run vendored Semgrep rules against `content` and return deduplicated,
     per-line raw results. Returns [] (never raises) for unsupported
     languages, a missing semgrep binary, a scan timeout, or any parse
@@ -126,17 +128,23 @@ async def _run_semgrep(file_path: str, content: str) -> List[Dict[str, Any]]:
     if not lang_dirs:
         return []
 
+    def record_error(message: str) -> None:
+        if errors is None:
+            logger.warning("%s", message)
+        else:
+            errors.append(message)
+
     config_args = []
     for d in lang_dirs:
         rules_path = os.path.join(SEMGREP_RULES_DIR, d)
         if os.path.isdir(rules_path):
             config_args += ["--config", rules_path]
+        else:
+            record_error(
+                f"No vendored Semgrep rules found at {rules_path} for {file_path}; "
+                "run scripts/fetch_rules.sh"
+            )
     if not config_args:
-        logger.warning(
-            "No vendored semgrep rules found under %s for %s — run "
-            "scripts/fetch_rules.sh, or scanning will skip static analysis",
-            SEMGREP_RULES_DIR, ext,
-        )
         return []
 
     tmp_path = None
@@ -153,21 +161,53 @@ async def _run_semgrep(file_path: str, content: str) -> List[Dict[str, Any]]:
             stderr=asyncio.subprocess.PIPE,
         )
         try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=SEMGREP_TIMEOUT_S + 5)
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=SEMGREP_TIMEOUT_S + 5)
         except asyncio.TimeoutError:
-            proc.kill()
-            logger.warning("semgrep timed out scanning %s", file_path)
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            try:
+                await asyncio.wait_for(proc.communicate(), timeout=1)
+            except asyncio.TimeoutError:
+                pass
+            record_error(f"Semgrep timed out scanning {file_path}")
             return []
 
         try:
-            data = json.loads(stdout.decode("utf-8", errors="ignore") or "{}")
-        except json.JSONDecodeError:
-            logger.warning("semgrep produced non-JSON output for %s: %s", file_path, stderr.decode(errors="ignore")[:300])
+            data = json.loads(stdout)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            status = f" (exit {proc.returncode})" if proc.returncode else ""
+            record_error(f"Semgrep produced non-JSON output for {file_path}{status}")
             return []
 
-        results = data.get("results", [])
-    except FileNotFoundError:
-        logger.warning("semgrep binary (%s) not found — static analysis pass skipped", SEMGREP_BIN)
+        if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+            record_error(f"Semgrep produced invalid scan output for {file_path}")
+            return []
+        if proc.returncode:
+            record_error(f"Semgrep exited with status {proc.returncode} scanning {file_path}")
+        if data.get("errors"):
+            types = []
+            for error in data["errors"]:
+                error_type = error.get("type") if isinstance(error, dict) else None
+                if isinstance(error_type, list):
+                    error_type = next(iter(error_type), None)
+                types.append(str(error_type or "unknown error"))
+            record_error(f"Semgrep reported errors scanning {file_path}: {', '.join(dict.fromkeys(types))}")
+        paths = data.get("paths")
+        if isinstance(paths, dict):
+            skipped = paths.get("skipped")
+            if (isinstance(skipped, list) and skipped) or ("scanned" in paths and not paths["scanned"]):
+                reasons = {
+                    str(entry["reason"]): None
+                    for entry in (skipped if isinstance(skipped, list) else [])
+                    if isinstance(entry, dict) and entry.get("reason")
+                }
+                detail = f": {', '.join(reasons)}" if reasons else ""
+                record_error(f"Semgrep skipped scanning {file_path}{detail}")
+        results = data["results"]
+    except OSError as exc:
+        record_error(f"Could not run Semgrep ({SEMGREP_BIN}) for {file_path}: {exc}")
         return []
     finally:
         if tmp_path:
@@ -192,7 +232,9 @@ async def _run_semgrep(file_path: str, content: str) -> List[Dict[str, Any]]:
     return [r for _, (_, r) in sorted(by_line.items())]
 
 
-async def scan_code_file(file_path: str, content: Optional[str] = None) -> List[Finding]:
+async def scan_code_file(
+    file_path: str, content: Optional[str] = None, *, errors: Optional[List[str]] = None,
+) -> List[Finding]:
     """Scan one file for real vulnerabilities (not secrets — see secrets.py
     for that). Returns a list of VULNERABILITY Findings."""
     if content is None:
@@ -213,7 +255,7 @@ async def scan_code_file(file_path: str, content: Optional[str] = None) -> List[
             pass
 
     findings: List[Finding] = []
-    for raw in await _run_semgrep(file_path, content):
+    for raw in await _run_semgrep(file_path, content, errors=errors):
         line_no = raw.get("start", {}).get("line")
         end_line = raw.get("end", {}).get("line", line_no)
         extra = raw.get("extra", {})

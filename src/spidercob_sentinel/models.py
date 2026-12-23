@@ -56,6 +56,13 @@ class Finding:
 class ScanReport:
     """All findings for one invocation (one file, one repo walk, one PR)."""
     findings: List[Finding] = field(default_factory=list)
+    errors: List[str] = field(default_factory=list)
+    truncated: bool = False
+    files_scanned: int = 0
+
+    @property
+    def incomplete(self) -> bool:
+        return bool(self.errors) or self.truncated
 
     @property
     def total(self) -> int:
@@ -87,4 +94,8 @@ class ScanReport:
         return {
             "total": self.total,
             "findings": [f.to_dict() for f in self.findings],
+            "files_scanned": self.files_scanned,
+            "truncated": self.truncated,
+            "errors": self.errors,
+            "incomplete": self.incomplete,
         }

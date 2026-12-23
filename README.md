@@ -135,7 +135,12 @@ sentinel scan . --min-severity HIGH
 sentinel scan . --explain            # needs SENTINEL_LLM_PROVIDER / SENTINEL_LLM_API_KEY
 sentinel scan . --autofix-diff       # print diffs, never writes files
 sentinel scan . --fail-on-findings   # exit 1 if anything at/above --min-severity (for CI)
+sentinel scan . --fail-on-incomplete # exit 2 if the scan was truncated or a scanner could not finish
 ```
+
+Incomplete scans report coverage issues in both text and JSON, even without
+`--fail-on-incomplete`. When both CI flags are set, qualifying findings take
+precedence (exit 1). A missing path or `--max-files` below 1 always exits 2.
 
 Environment variables for `--explain` (or pass `--llm-provider`/`--llm-api-key` directly):
 
