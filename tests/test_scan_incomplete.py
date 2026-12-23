@@ -144,6 +144,27 @@ def test_semgrep_errors(run_scan, tmp_path, monkeypatch, failure, error):
     assert_incomplete_report(run_scan, code, error)
 
 
+def test_semgrep_partial_parse_preserves_findings(run_scan, tmp_path, monkeypatch):
+    source = tmp_path / "app.py"
+    source.write_text("print('hello')\n")
+    (tmp_path / "python").mkdir()
+    monkeypatch.setattr(scanner, "SEMGREP_RULES_DIR", str(tmp_path))
+    payload = {
+        "results": [{"check_id": "test-rule", "start": {"line": 1}}],
+        "errors": [{"type": ["PartialParsing", [{"start": {"line": 1}}]]}, {"type": []}, None],
+    }
+    process = Mock(returncode=0)
+    process.communicate = AsyncMock(return_value=(json.dumps(payload).encode(), b""))
+    monkeypatch.setattr(scanner.asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
+
+    code, out, _ = run_scan(source, "--json", "--fail-on-incomplete")
+    assert code == 2
+    report = json.loads(out)
+    assert report["incomplete"] is True
+    assert report["errors"] == [f"Semgrep reported errors scanning {source}: PartialParsing, unknown error"]
+    assert [finding["check_id"] for finding in report["findings"]] == ["test-rule"]
+
+
 def test_blocking_findings_take_precedence(run_scan, tmp_path, monkeypatch):
     (tmp_path / "one.txt").touch()
     (tmp_path / "two.txt").touch()

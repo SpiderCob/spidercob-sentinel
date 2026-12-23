@@ -187,8 +187,13 @@ async def _run_semgrep(
         if proc.returncode:
             record_error(f"Semgrep exited with status {proc.returncode} scanning {file_path}")
         if data.get("errors"):
-            types = dict.fromkeys(error.get("type", "unknown error") for error in data["errors"])
-            record_error(f"Semgrep reported errors scanning {file_path}: {', '.join(types)}")
+            types = []
+            for error in data["errors"]:
+                error_type = error.get("type") if isinstance(error, dict) else None
+                if isinstance(error_type, list):
+                    error_type = next(iter(error_type), None)
+                types.append(str(error_type or "unknown error"))
+            record_error(f"Semgrep reported errors scanning {file_path}: {', '.join(dict.fromkeys(types))}")
         results = data["results"]
     except OSError as exc:
         record_error(f"Could not run Semgrep ({SEMGREP_BIN}) for {file_path}: {exc}")
