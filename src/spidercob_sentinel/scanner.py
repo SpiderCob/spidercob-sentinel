@@ -194,6 +194,17 @@ async def _run_semgrep(
                     error_type = next(iter(error_type), None)
                 types.append(str(error_type or "unknown error"))
             record_error(f"Semgrep reported errors scanning {file_path}: {', '.join(dict.fromkeys(types))}")
+        paths = data.get("paths")
+        if isinstance(paths, dict):
+            skipped = paths.get("skipped")
+            if (isinstance(skipped, list) and skipped) or ("scanned" in paths and not paths["scanned"]):
+                reasons = {
+                    str(entry["reason"]): None
+                    for entry in (skipped if isinstance(skipped, list) else [])
+                    if isinstance(entry, dict) and entry.get("reason")
+                }
+                detail = f": {', '.join(reasons)}" if reasons else ""
+                record_error(f"Semgrep skipped scanning {file_path}{detail}")
         results = data["results"]
     except OSError as exc:
         record_error(f"Could not run Semgrep ({SEMGREP_BIN}) for {file_path}: {exc}")

@@ -165,6 +165,37 @@ def test_semgrep_partial_parse_preserves_findings(run_scan, tmp_path, monkeypatc
     assert [finding["check_id"] for finding in report["findings"]] == ["test-rule"]
 
 
+@pytest.mark.parametrize(
+    ("paths", "error"),
+    [
+        ({"scanned": [], "skipped": [{"path": "target.py", "reason": "exceeded_size_limit"}]},
+         "exceeded_size_limit"),
+        ({"scanned": ["target.py"], "skipped": [{"path": "target.py", "reason": "exceeded_size_limit"}]},
+         "exceeded_size_limit"),
+        ({"scanned": []}, "Semgrep skipped scanning"),
+        ({"scanned": ["target.py"], "skipped": []}, None),
+    ],
+)
+def test_semgrep_target_coverage(run_scan, tmp_path, monkeypatch, paths, error):
+    source = tmp_path / "app.py"
+    source.touch()
+    (tmp_path / "python").mkdir()
+    monkeypatch.setattr(scanner, "SEMGREP_RULES_DIR", str(tmp_path))
+    payload = {"results": [], "errors": [], "paths": paths}
+    process = Mock(returncode=0)
+    process.communicate = AsyncMock(return_value=(json.dumps(payload).encode(), b""))
+    monkeypatch.setattr(scanner.asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
+
+    if error:
+        assert_incomplete_report(run_scan, source, error)
+    else:
+        code, out, _ = run_scan(source, "--json", "--fail-on-incomplete")
+        assert code == 0
+        report = json.loads(out)
+        assert report["incomplete"] is False
+        assert report["errors"] == []
+
+
 def test_blocking_findings_take_precedence(run_scan, tmp_path, monkeypatch):
     (tmp_path / "one.txt").touch()
     (tmp_path / "two.txt").touch()
