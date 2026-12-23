@@ -1,8 +1,12 @@
 import os
+from importlib import import_module
 from unittest.mock import patch
 
 from spidercob_sentinel.models import Finding
 from spidercob_sentinel.triage import triage
+
+
+triage_module = import_module("spidercob_sentinel.triage")
 
 
 def _finding(severity):
@@ -33,7 +37,7 @@ def test_unknown_provider_degrades_with_error():
 def test_openai_provider_success_path():
     findings = [_finding("HIGH"), _finding("LOW")]
 
-    with patch("spidercob_sentinel.triage._call_openai", return_value='[{"index": 0, "explanation": "this matters because X"}]'):
+    with patch.object(triage_module, "_call_openai", return_value='[{"index": 0, "explanation": "this matters because X"}]'):
         result = triage(findings, provider="openai", api_key="sk-fake")
 
     assert result.llm_used is True
@@ -44,7 +48,7 @@ def test_openai_provider_success_path():
 
 def test_llm_call_failure_degrades_gracefully():
     findings = [_finding("HIGH")]
-    with patch("spidercob_sentinel.triage._call_openai", side_effect=RuntimeError("network down")):
+    with patch.object(triage_module, "_call_openai", side_effect=RuntimeError("network down")):
         result = triage(findings, provider="openai", api_key="sk-fake")
 
     assert result.llm_used is False
