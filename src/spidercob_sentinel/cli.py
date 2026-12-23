@@ -35,8 +35,18 @@ _SEVERITY_LABEL = {
 def _print_human(report: ScanReport, *, min_rank: int, explain: bool, triage_result=None) -> None:
     shown = [f for f in report.sorted_by_severity() if f.rank() >= min_rank]
 
+    if report.incomplete:
+        print(f"Scan incomplete ({report.files_scanned} file(s) scanned).")
+        if report.truncated:
+            print("  Scan truncated at --max-files; increase the limit to scan more files.")
+        for error in report.errors:
+            print(f"  {error}")
+        if shown:
+            print()
+
     if not shown:
-        print("No findings at or above the requested severity. ✅" if min_rank > SEVERITY_RANK["Unreachable"] else "No findings. ✅")
+        if not report.incomplete:
+            print("No findings at or above the requested severity. ✅" if min_rank > SEVERITY_RANK["Unreachable"] else "No findings. ✅")
         return
 
     print(f"{len(shown)} finding(s) ({report.total} total, {len(report.blocking)} not dead code)\n")
@@ -62,7 +72,11 @@ def _print_human(report: ScanReport, *, min_rank: int, explain: bool, triage_res
 
 
 def _cmd_scan(args: argparse.Namespace) -> int:
-    report = asyncio.run(scan_path(args.path, max_files=args.max_files))
+    try:
+        report = asyncio.run(scan_path(args.path, max_files=args.max_files))
+    except (ValueError, FileNotFoundError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
 
     min_rank = SEVERITY_RANK.get(args.min_severity, SEVERITY_RANK["LOW"]) if args.min_severity else -999
 
@@ -118,7 +132,11 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             print(generate_diff(original, patched, f.file))
 
     has_blocking = any(f.rank() >= min_rank for f in report.blocking)
-    return 1 if (args.fail_on_findings and has_blocking) else 0
+    if args.fail_on_findings and has_blocking:
+        return 1
+    if args.fail_on_incomplete and report.incomplete:
+        return 2
+    return 0
 
 
 def _cmd_check(args: argparse.Namespace) -> int:
@@ -162,6 +180,8 @@ def main() -> int:
     scan_p.add_argument("--max-files", type=int, default=500, help="Safety cap when scanning a directory (default: 500)")
     scan_p.add_argument("--fail-on-findings", action="store_true",
                          help="Exit 1 if any non-dead-code finding at/above --min-severity was found (for CI)")
+    scan_p.add_argument("--fail-on-incomplete", action="store_true",
+                         help="Exit 2 if the scan was incomplete (truncated or had scanner/network errors)")
     scan_p.set_defaults(func=_cmd_scan)
 
     check_p = sub.add_parser("check", help="Check whether a package is safe to add — no install required")
