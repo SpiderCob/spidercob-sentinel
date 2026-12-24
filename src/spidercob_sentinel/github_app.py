@@ -101,19 +101,21 @@ def _installation_token(installation_id: int) -> str:
 
 def _api_request(
     method: str, path: str, *, token: str, token_prefix: str = "token",
-    json_body: Optional[Dict[str, Any]] = None, accept: str = "application/vnd.github+json",
+    json_body: Optional[Dict[str, Any]] = None, raw_response: bool = False,
 ) -> Any:
     url = path if path.startswith("http") else f"{_API}{path}"
     body = json.dumps(json_body).encode("utf-8") if json_body is not None else None
     req = urllib.request.Request(url, data=body, method=method, headers={
         "Authorization": f"{token_prefix} {token}",
-        "Accept": accept,
+        "Accept": "application/vnd.github.raw+json" if raw_response else "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
         "User-Agent": "spidercob-sentinel",
     })
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
             raw = resp.read()
+            if raw_response:
+                return raw
             return json.loads(raw) if raw else {}
     except urllib.error.HTTPError as e:
         body_text = e.read().decode("utf-8", errors="ignore")
@@ -123,20 +125,13 @@ def _api_request(
 
 def _fetch_file_content(token: str, owner: str, repo: str, path: str, ref: str) -> Optional[str]:
     try:
-        data = _api_request(
+        raw = _api_request(
             "GET", f"/repos/{owner}/{repo}/contents/{path}?ref={ref}",
-            token=token, accept="application/vnd.github.raw+json",
+            token=token, raw_response=True,
         )
     except urllib.error.HTTPError:
         return None
-    if isinstance(data, (bytes, str)):
-        return data if isinstance(data, str) else data.decode("utf-8", errors="ignore")
-    # Some proxies/caches ignore the raw accept header and return the
-    # contents-API JSON shape instead — handle both.
-    content = data.get("content") if isinstance(data, dict) else None
-    if content is None:
-        return None
-    return base64.b64decode(content).decode("utf-8", errors="ignore")
+    return raw.decode("utf-8", errors="ignore")
 
 
 def _get_pr_files(token: str, owner: str, repo: str, pull_number: int) -> List[Dict[str, Any]]:

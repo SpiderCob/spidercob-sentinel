@@ -1,11 +1,16 @@
 import hashlib
 import hmac
 import json
+from io import BytesIO
 from unittest.mock import patch
+from urllib.error import HTTPError
+
+import pytest
 
 from spidercob_sentinel.github_app import (
     _build_review_comments,
     _build_summary,
+    _fetch_file_content,
     create_app,
     verify_signature,
 )
@@ -76,6 +81,28 @@ def test_build_review_comments_skips_findings_without_a_line():
     assert len(comments) == 1
     assert comments[0]["line"] == 5
     assert comments[0]["path"] == "app.py"
+
+
+@pytest.mark.parametrize(("path", "content"), [
+    ("app.py", "print('café')\n"),
+    ("config.json", '{"content": "SGVsbG8="}\n'),
+    ("empty.txt", ""),
+])
+def test_fetch_file_content_returns_raw_text(path, content):
+    with patch("spidercob_sentinel.github_app.urllib.request.urlopen",
+               return_value=BytesIO(content.encode("utf-8"))) as urlopen:
+        assert _fetch_file_content("fake-token", "acme", "widgets", path, "abc123") == content
+
+    request = urlopen.call_args.args[0]
+    assert request.full_url == f"https://api.github.com/repos/acme/widgets/contents/{path}?ref=abc123"
+    assert request.get_header("Accept") == "application/vnd.github.raw+json"
+
+
+def test_fetch_file_content_returns_none_on_http_error():
+    url = "https://api.github.com/repos/acme/widgets/contents/missing.txt?ref=abc123"
+    error = HTTPError(url, 404, "Not Found", {}, BytesIO(b'{"message": "Not Found"}'))
+    with patch("spidercob_sentinel.github_app.urllib.request.urlopen", side_effect=error):
+        assert _fetch_file_content("fake-token", "acme", "widgets", "missing.txt", "abc123") is None
 
 
 def test_webhook_rejects_bad_signature():
