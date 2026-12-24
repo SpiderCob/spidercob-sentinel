@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "spidercob-sentinel"
-version = "0.2.0"
+version = "0.2.1"
 description = "Open-source security triage & autofix agent for startups — cuts a pile of scan findings down to the 3 that matter, in plain English"
 readme = "README.md"
 license = { text = "Apache-2.0" }

@@ -22,7 +22,7 @@ from .secrets import scan_secrets
 from .triage import TriagedFinding, TriageResult, triage
 from .trust import TrustReport, TrustSignal, check_package
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 __all__ = [
     "Finding",
     "ScanReport",
