@@ -149,7 +149,7 @@ async def _run_semgrep(
 
     tmp_path = None
     try:
-        with tempfile.NamedTemporaryFile(mode="w", suffix=ext, delete=False, encoding="utf-8") as tmp:
+        with tempfile.NamedTemporaryFile(mode="w", suffix=ext, delete=False, encoding="utf-8", newline="") as tmp:
             tmp.write(content)
             tmp_path = tmp.name
 
@@ -254,8 +254,24 @@ async def scan_code_file(
         except SyntaxError:
             pass
 
+    results = await _run_semgrep(file_path, content, errors=errors)
+    # Semgrep reports byte offsets into the UTF-8 temp file; Finding uses str indices.
+    utf8_content = content.encode("utf-8") if results and not content.isascii() else None
+
+    def character_offset(offset: Any) -> Optional[int]:
+        if type(offset) is not int or offset < 0:
+            return None
+        if utf8_content is None:
+            return offset if offset <= len(content) else None
+        if offset > len(utf8_content):
+            return None
+        try:
+            return len(utf8_content[:offset].decode("utf-8"))
+        except UnicodeDecodeError:
+            return None
+
     findings: List[Finding] = []
-    for raw in await _run_semgrep(file_path, content, errors=errors):
+    for raw in results:
         line_no = raw.get("start", {}).get("line")
         end_line = raw.get("end", {}).get("line", line_no)
         extra = raw.get("extra", {})
@@ -285,8 +301,8 @@ async def scan_code_file(
             line=line_no,
             end_line=end_line,
             check_id=raw.get("check_id"),
-            start_offset=raw.get("start", {}).get("offset"),
-            end_offset=raw.get("end", {}).get("offset"),
+            start_offset=character_offset(raw.get("start", {}).get("offset")),
+            end_offset=character_offset(raw.get("end", {}).get("offset")),
             # Semgrep includes extra.fix in the JSON result whenever the
             # matched rule carries a `fix:` field, independent of whether
             # --autofix was passed — this is the vetted-safe autofix

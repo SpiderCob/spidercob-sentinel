@@ -2,6 +2,7 @@ import os
 
 import pytest
 
+from spidercob_sentinel.autofix import apply_fixes
 from spidercob_sentinel.scanner import ReachabilityAnalyzer, _finding_type_from_cwe, scan_code_file
 
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")
@@ -33,6 +34,62 @@ def test_finding_type_from_cwe_no_parenthetical():
 
 def test_finding_type_from_cwe_missing():
     assert _finding_type_from_cwe({}) == "Static Analysis Finding"
+
+
+@pytest.mark.asyncio
+async def test_autofix_after_non_ascii_text(monkeypatch):
+    content = "# é\nold()\n"
+
+    async def run_semgrep(*args, **kwargs):
+        return [{"start": {"line": 2, "offset": 5}, "end": {"offset": 10}, "extra": {"fix": "new()"}}]
+
+    monkeypatch.setattr("spidercob_sentinel.scanner._run_semgrep", run_semgrep)
+    findings = await scan_code_file("example.py", content)
+
+    assert apply_fixes(content, findings) == "# é\nnew()\n"
+
+
+@pytest.mark.asyncio
+async def test_multiple_autofixes_with_multibyte_text(monkeypatch):
+    content = "# 界\nold()\n# 🙂\nold('🙂')"
+
+    async def run_semgrep(*args, **kwargs):
+        return [
+            {"start": {"line": 2, "offset": 6}, "end": {"offset": 11}, "extra": {"fix": "longer()"}},
+            {"start": {"line": 4, "offset": 19}, "end": {"offset": 30}, "extra": {"fix": "new()"}},
+        ]
+
+    monkeypatch.setattr("spidercob_sentinel.scanner._run_semgrep", run_semgrep)
+    findings = await scan_code_file("example.py", content)
+
+    assert [(f.start_offset, f.end_offset) for f in findings] == [(4, 9), (14, 22)]
+    assert apply_fixes(content, findings) == "# 界\nlonger()\n# 🙂\nnew()"
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "expected_offsets"),
+    [
+        (None, 10, (None, 9)),
+        (-1, 10, (None, 9)),
+        (5, 12, (4, None)),
+        (3, 10, (None, 9)),
+        (0, 3, (0, None)),
+        ("5", 10, (None, 9)),
+        (10, 5, (9, 4)),
+    ],
+)
+@pytest.mark.asyncio
+async def test_autofix_skips_invalid_semgrep_offsets(monkeypatch, start, end, expected_offsets):
+    content = "# é\nold()\n"
+
+    async def run_semgrep(*args, **kwargs):
+        return [{"start": {"line": 2, "offset": start}, "end": {"offset": end}, "extra": {"fix": "new()"}}]
+
+    monkeypatch.setattr("spidercob_sentinel.scanner._run_semgrep", run_semgrep)
+    findings = await scan_code_file("example.py", content)
+
+    assert [(f.start_offset, f.end_offset) for f in findings] == [expected_offsets]
+    assert apply_fixes(content, findings) == content
 
 
 @pytest.mark.skipif(not os.environ.get("SENTINEL_TEST_WITH_SEMGREP"), reason="requires semgrep binary + vendored rules; set SENTINEL_TEST_WITH_SEMGREP=1 to run")
