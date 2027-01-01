@@ -4,11 +4,16 @@ scanner mocked out — verifies the orchestration logic itself (fetch files,
 scan, post comments, open an autofix PR, complete the Check Run) without
 hitting the network or needing a real GitHub App.
 """
-import pytest
+import json
+from io import BytesIO
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
+
+import pytest
 
 from spidercob_sentinel.github_app import handle_pull_request
 from spidercob_sentinel.models import Finding
+from spidercob_sentinel.scan import scan_file
 
 PAYLOAD = {
     "action": "opened",
@@ -21,7 +26,7 @@ PAYLOAD = {
 def _api_request_router(calls_log):
     """Returns a side_effect function for _api_request that logs every call
     and returns a plausible canned response per (method, path-prefix)."""
-    def _route(method, path, *, token=None, token_prefix=None, json_body=None, accept=None):
+    def _route(method, path, *, token=None, token_prefix=None, json_body=None, raw_response=False):
         calls_log.append((method, path, json_body))
         if method == "POST" and "/check-runs" in path and "/check-runs/" not in path:
             return {"id": 555}
@@ -97,6 +102,41 @@ async def test_handle_pull_request_clean_scan_never_calls_reviews_or_autofix():
 
     patch_calls = [body for m, p, body in calls if m == "PATCH" and "/check-runs/" in p]
     assert patch_calls[0]["conclusion"] == "success"
+
+
+@pytest.mark.asyncio
+async def test_handle_pull_request_scans_raw_file_content(monkeypatch):
+    content = "Release notes\n"
+    responses = {
+        ("POST", "/repos/acme/widgets/check-runs"): b'{"id": 555}',
+        ("GET", "/repos/acme/widgets/pulls/42/files"): (
+            b'[{"filename": "notes.txt", "status": "modified", "patch": "+Release notes", "changes": 1}]'
+        ),
+        ("GET", "/repos/acme/widgets/contents/notes.txt"): content.encode("utf-8"),
+        ("PATCH", "/repos/acme/widgets/check-runs/555"): b"",
+    }
+    completed = []
+
+    def github_response(request, *, timeout):
+        path = request.selector.split("?", 1)[0]
+        method = request.get_method()
+        if method == "PATCH":
+            completed.append(json.loads(request.data))
+        return BytesIO(responses[method, path])
+
+    async def scan_download(path):
+        assert Path(path).read_text(encoding="utf-8") == content
+        return await scan_file(path)
+
+    monkeypatch.delenv("SENTINEL_LLM_PROVIDER", raising=False)
+    with patch("spidercob_sentinel.github_app._installation_token", return_value="fake-token"), \
+         patch("spidercob_sentinel.github_app.urllib.request.urlopen", side_effect=github_response), \
+         patch("spidercob_sentinel.github_app.scan_file", side_effect=scan_download) as scanner:
+        await handle_pull_request(PAYLOAD)
+
+    assert len(completed) == 1
+    assert (completed[0]["conclusion"], completed[0]["output"]["title"]) == ("success", "No blocking findings")
+    scanner.assert_awaited_once()
 
 
 @pytest.mark.asyncio
